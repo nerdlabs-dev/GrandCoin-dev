@@ -19,6 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+// glibc 2.38+ (and the BSDs/macOS) ship strlcpy/strlcat; only define ours when missing.
+#if !(defined(__GLIBC__) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 38))) && \
+    !defined(__APPLE__) && !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__NetBSD__)
 /*
  * Copy src to string dst of size siz.  At most siz-1 characters
  * will be copied.  Always NUL terminates (unless siz == 0).
@@ -87,4 +90,6 @@ inline size_t strlcat(char *dst, const char *src, size_t siz)
 
     return(dlen + (s - src)); /* count does not include NUL */
 }
+#endif // need own strlcpy/strlcat
+
 #endif
