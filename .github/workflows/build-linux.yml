@@ -20,6 +20,18 @@ jobs:
         run: |
           set -o pipefail
           make -k -j"$(nproc)" -f makefile.unix 2>&1 | tee ../build-daemon.log
+      - name: Smoke test (start daemon, RPC getinfo, stop)
+        working-directory: src
+        run: |
+          D=$(mktemp -d)
+          printf 'rpcuser=ci\nrpcpassword=ci-%s\nlisten=0\nconnect=0\n' "$RANDOM$RANDOM" > "$D/grandcoin.conf"
+          ./grandcoind -datadir="$D" -daemon
+          for i in $(seq 1 30); do ./grandcoind -datadir="$D" getinfo && break; sleep 2; done
+          ./grandcoind -datadir="$D" getinfo
+          ./grandcoind -datadir="$D" getnewaddress
+          ./grandcoind -datadir="$D" stop
+          sleep 5
+          tail -20 "$D/debug.log"
       - name: Build and run unit tests
         working-directory: src
         continue-on-error: true
