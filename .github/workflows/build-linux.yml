@@ -20,12 +20,21 @@ jobs:
         run: |
           set -o pipefail
           make -k -j"$(nproc)" -f makefile.unix 2>&1 | tee ../build-daemon.log
+      - name: Build and run unit tests
+        working-directory: src
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" -f makefile.unix test_grandcoin 2>&1 | tail -20
+          ./test_grandcoin --log_level=test_suite 2>&1 | tee ../unit-tests.log
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-daemon-log
-          path: build-daemon.log
+          path: |
+            build-daemon.log
+            unit-tests.log
       - name: Upload grandcoind
         if: success()
         uses: actions/upload-artifact@v4

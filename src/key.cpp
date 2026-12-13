@@ -3,6 +3,7 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <cstring>
 #include <map>
 
 #include <openssl/ecdsa.h>
@@ -364,13 +365,107 @@ bool CKey::SetCompactSignature(uint256 hash, const std::vector<unsigned char>& v
     return false;
 }
 
+/** Lax DER signature parser (ported from Bitcoin Core's ecdsa_signature_parse_der_lax, MIT).
+ *  Old chain data contains signatures that are valid BER but not strict DER. OpenSSL 1.0.0p and
+ *  later refuse those inside ECDSA_verify, which would make a modern wallet reject historic blocks.
+ *  We parse leniently, exactly as old OpenSSL did, and verify r/s directly. Consensus unchanged.
+ *  Writes 32-byte big-endian r and s; returns false only if the encoding is unparseable. */
+static bool ParseDERSigLax(const unsigned char* input, size_t inputlen, unsigned char r[32], unsigned char s[32])
+{
+    size_t rpos, rlen, spos, slen;
+    size_t pos = 0;
+    size_t lenbyte;
+    memset(r, 0, 32);
+    memset(s, 0, 32);
+
+    /* Sequence tag byte */
+    if (pos == inputlen || input[pos] != 0x30) return false;
+    pos++;
+    /* Sequence length bytes */
+    if (pos == inputlen) return false;
+    lenbyte = input[pos++];
+    if (lenbyte & 0x80) {
+        lenbyte -= 0x80;
+        if (lenbyte > inputlen - pos) return false;
+        pos += lenbyte;
+    }
+    /* Integer tag byte for R */
+    if (pos == inputlen || input[pos] != 0x02) return false;
+    pos++;
+    /* Integer length for R */
+    if (pos == inputlen) return false;
+    lenbyte = input[pos++];
+    if (lenbyte & 0x80) {
+        lenbyte -= 0x80;
+        if (lenbyte > inputlen - pos) return false;
+        while (lenbyte > 0 && input[pos] == 0) { pos++; lenbyte--; }
+        if (lenbyte >= sizeof(size_t)) return false;
+        rlen = 0;
+        while (lenbyte > 0) { rlen = (rlen << 8) + input[pos]; pos++; lenbyte--; }
+    } else {
+        rlen = lenbyte;
+    }
+    if (rlen > inputlen - pos) return false;
+    rpos = pos;
+    pos += rlen;
+    /* Integer tag byte for S */
+    if (pos == inputlen || input[pos] != 0x02) return false;
+    pos++;
+    /* Integer length for S */
+    if (pos == inputlen) return false;
+    lenbyte = input[pos++];
+    if (lenbyte & 0x80) {
+        lenbyte -= 0x80;
+        if (lenbyte > inputlen - pos) return false;
+        while (lenbyte > 0 && input[pos] == 0) { pos++; lenbyte--; }
+        if (lenbyte >= sizeof(size_t)) return false;
+        slen = 0;
+        while (lenbyte > 0) { slen = (slen << 8) + input[pos]; pos++; lenbyte--; }
+    } else {
+        slen = lenbyte;
+    }
+    if (slen > inputlen - pos) return false;
+    spos = pos;
+
+    /* Ignore leading zeroes in R and S */
+    while (rlen > 0 && input[rpos] == 0) { rlen--; rpos++; }
+    while (slen > 0 && input[spos] == 0) { slen--; spos++; }
+
+    /* Values over 32 bytes can never be valid; leave them zero so verification fails */
+    if (rlen <= 32 && slen <= 32) {
+        memcpy(r + 32 - rlen, input + rpos, rlen);
+        memcpy(s + 32 - slen, input + spos, slen);
+    } else {
+        memset(r, 0, 32);
+        memset(s, 0, 32);
+    }
+    return true;
+}
+
 bool CKey::Verify(uint256 hash, const std::vector<unsigned char>& vchSig)
 {
-    // -1 = error, 0 = bad sig, 1 = good
-    if (ECDSA_verify(0, (unsigned char*)&hash, sizeof(hash), &vchSig[0], vchSig.size(), pkey) != 1)
+    if (vchSig.empty())
         return false;
 
-    return true;
+    unsigned char r[32], s[32];
+    if (!ParseDERSigLax(&vchSig[0], vchSig.size(), r, s))
+        return false;
+
+    ECDSA_SIG* sig = ECDSA_SIG_new();
+    BIGNUM* bnR = BN_bin2bn(r, 32, NULL);
+    BIGNUM* bnS = BN_bin2bn(s, 32, NULL);
+    if (!sig || !bnR || !bnS || !ECDSA_SIG_set0(sig, bnR, bnS))
+    {
+        BN_free(bnR);
+        BN_free(bnS);
+        ECDSA_SIG_free(sig);
+        return false;
+    }
+
+    // -1 = error, 0 = bad sig, 1 = good
+    int ret = ECDSA_do_verify((unsigned char*)&hash, sizeof(hash), sig, pkey);
+    ECDSA_SIG_free(sig);
+    return ret == 1;
 }
 
 bool CKey::VerifyCompact(uint256 hash, const std::vector<unsigned char>& vchSig)
